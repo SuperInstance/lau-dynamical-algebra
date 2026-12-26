@@ -70,8 +70,12 @@ impl KoopmanOperator {
         if trajectories.ncols() < 2 {
             return Err("Need at least 2 time steps".into());
         }
-        let x = trajectories.columns(0, trajectories.ncols() - 1).into_owned();
-        let y = trajectories.columns(1, trajectories.ncols() - 1).into_owned();
+        let x = trajectories
+            .columns(0, trajectories.ncols() - 1)
+            .into_owned();
+        let y = trajectories
+            .columns(1, trajectories.ncols() - 1)
+            .into_owned();
         Self::from_dmd(&x, &y)
     }
 
@@ -119,7 +123,9 @@ impl KoopmanOperator {
         for i in 0..n {
             for j in 0..n {
                 let expected = if i == j { 1.0 } else { 0.0 };
-                if !((kkt[(i, j)] - expected).abs() <= tol && (kk_t[(i, j)] - expected).abs() <= tol) {
+                if !((kkt[(i, j)] - expected).abs() <= tol
+                    && (kk_t[(i, j)] - expected).abs() <= tol)
+                {
                     return false;
                 }
             }
@@ -160,7 +166,8 @@ mod tests {
     #[test]
     fn test_unitary_check() {
         // Rotation by 90 degrees is unitary
-        let k = KoopmanOperator::new(DMatrix::from_row_slice(2, 2, &[0.0, -1.0, 1.0, 0.0])).unwrap();
+        let k =
+            KoopmanOperator::new(DMatrix::from_row_slice(2, 2, &[0.0, -1.0, 1.0, 0.0])).unwrap();
         assert!(k.is_unitary(1e-10));
     }
 

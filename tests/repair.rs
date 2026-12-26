@@ -37,7 +37,9 @@ fn a_rotation_has_complex_eigenvalues() {
     let k = KoopmanOperator::new(DMatrix::from_row_slice(2, 2, &[0.0, -1.0, 1.0, 0.0]));
     #[allow(clippy::unnecessary_fallible_conversions)]
     let e = k.unwrap().eigenvalues();
-    assert!(e.iter().all(|z| z.re.abs() < 1e-12 && (z.im.abs() - 1.0).abs() < 1e-12));
+    assert!(e
+        .iter()
+        .all(|z| z.re.abs() < 1e-12 && (z.im.abs() - 1.0).abs() < 1e-12));
 }
 
 #[test]

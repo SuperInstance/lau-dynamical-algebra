@@ -75,7 +75,11 @@ pub fn dominant_eigenpair(matrix: &DMatrix<f64>) -> Option<(Complex<f64>, DVecto
 /// Spectral (Riesz) projection onto the eigenspace of the real eigenvalue λ.
 /// Singular values of `A - λI` up to `tol` times the size of `A` count as zero.
 /// `None` if λ is not an eigenvalue or is defective.
-pub fn spectral_projection(matrix: &DMatrix<f64>, eigenvalue: f64, tol: f64) -> Option<DMatrix<f64>> {
+pub fn spectral_projection(
+    matrix: &DMatrix<f64>,
+    eigenvalue: f64,
+    tol: f64,
+) -> Option<DMatrix<f64>> {
     if !linalg::square_finite(matrix) || matrix.nrows() == 0 || !eigenvalue.is_finite() {
         return None;
     }
@@ -92,7 +96,9 @@ pub fn spectral_projection(matrix: &DMatrix<f64>, eigenvalue: f64, tol: f64) -> 
     let right = DMatrix::from_fn(n, zero.len(), |i, k| vt[(zero[k], i)]);
     let left = DMatrix::from_fn(n, zero.len(), |i, k| u[(i, zero[k])]);
     let overlap = left.transpose() * &right;
-    let smallest = overlap.clone().try_svd(false, false, f64::EPSILON, 10_000)?;
+    let smallest = overlap
+        .clone()
+        .try_svd(false, false, f64::EPSILON, 10_000)?;
     if smallest.singular_values.min() < 1e-8 {
         return None;
     }

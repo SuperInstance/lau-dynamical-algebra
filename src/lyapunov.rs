@@ -77,7 +77,10 @@ impl LyapunovSpectrum {
 
     /// Largest Lyapunov exponent.
     pub fn max_exponent(&self) -> f64 {
-        self.exponents.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
+        self.exponents
+            .iter()
+            .cloned()
+            .fold(f64::NEG_INFINITY, f64::max)
     }
 
     /// Smallest Lyapunov exponent.

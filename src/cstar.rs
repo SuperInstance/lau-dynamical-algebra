@@ -57,7 +57,11 @@ impl AlgebraElement {
         if self.matrix.is_empty() {
             return 0.0;
         }
-        if self.matrix.iter().any(|z| !z.re.is_finite() || !z.im.is_finite()) {
+        if self
+            .matrix
+            .iter()
+            .any(|z| !z.re.is_finite() || !z.im.is_finite())
+        {
             return f64::NAN;
         }
         let svd = self
@@ -259,7 +263,10 @@ mod tests {
     #[test]
     fn test_commutative_algebra() {
         // Diagonal matrix commutes with everything
-        let gen = AlgebraElement::from_real(DMatrix::from_diagonal(&nalgebra::DVector::from_vec(vec![1.0, 2.0])));
+        let gen =
+            AlgebraElement::from_real(DMatrix::from_diagonal(&nalgebra::DVector::from_vec(vec![
+                1.0, 2.0,
+            ])));
         let alg = EvolutionAlgebra::new(gen);
         assert!(alg.is_commutative(1e-10));
     }

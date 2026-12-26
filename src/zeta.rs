@@ -93,9 +93,9 @@ impl DynamicalZeta {
 
 #[cfg(test)]
 mod tests {
-    use nalgebra::DVector;
     use super::*;
     use approx::assert_relative_eq;
+    use nalgebra::DVector;
 
     #[test]
     fn test_zeta_at_zero() {

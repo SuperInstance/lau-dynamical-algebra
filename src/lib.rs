@@ -18,17 +18,17 @@
 //! - [`entropy`] — Entropy of dynamical systems
 //! - [`lyapunov`] — Finite-time Lyapunov exponents
 
-mod linalg;
-pub mod transfer;
-pub mod koopman;
 pub mod cstar;
-pub mod spectral;
-pub mod zeta;
-pub mod thermo;
-pub mod ruelle;
-pub mod subshift;
 pub mod entropy;
+pub mod koopman;
+mod linalg;
 pub mod lyapunov;
+pub mod ruelle;
+pub mod spectral;
+pub mod subshift;
+pub mod thermo;
+pub mod transfer;
+pub mod zeta;
 
-pub use nalgebra::{DMatrix, DVector, ComplexField};
+pub use nalgebra::{ComplexField, DMatrix, DVector};
 pub use num_complex::Complex;
