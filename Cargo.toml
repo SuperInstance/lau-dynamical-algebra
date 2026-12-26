@@ -1,10 +1,11 @@
 [package]
-name = "math"
-version = "0.1.0"
+name = "lau-dynamical-algebra"
+version = "0.2.0"
 edition = "2021"
-description = "math"
+description = "Finite-matrix tools for dynamical systems: transfer, Koopman and Ruelle operators, subshifts, zeta functions, entropy and Lyapunov exponents"
 license = "MIT"
-repository = "math"
+repository = "https://github.com/SuperInstance/lau-dynamical-algebra"
+exclude = ["AGENT.md", "memory/"]
 keywords = ["dynamical-systems", "operator-algebra", "perron-frobenius", "koopman", "ruelle"]
 categories = ["mathematics", "science"]
 
@@ -12,7 +13,6 @@ categories = ["mathematics", "science"]
 nalgebra = { version = "0.33", features = ["serde-serialize"] }
 serde = { version = "1", features = ["derive"] }
 num-complex = { version = "0.4", features = ["serde"] }
-num-traits = "0.2"
 
 [dev-dependencies]
 approx = "0.5"

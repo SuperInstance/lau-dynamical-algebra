@@ -6,11 +6,13 @@
 //! This is the key operator in thermodynamic formalism, connecting
 //! dynamical systems with statistical mechanics.
 
+use crate::linalg;
 use nalgebra::{DMatrix, DVector};
 use serde::{Deserialize, Serialize};
 
 /// Ruelle operator with potential.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "Raw")]
 pub struct RuelleOperator {
     /// Transfer matrix with potential weights.
     matrix: DMatrix<f64>,
@@ -18,19 +20,37 @@ pub struct RuelleOperator {
     potential: DVector<f64>,
 }
 
+#[derive(Deserialize)]
+struct Raw {
+    matrix: DMatrix<f64>,
+    potential: DVector<f64>,
+}
+
+impl TryFrom<Raw> for RuelleOperator {
+    type Error = String;
+
+    fn try_from(raw: Raw) -> Result<Self, String> {
+        if !linalg::nonnegative(&raw.matrix) || raw.matrix.nrows() != raw.potential.len() {
+            return Err("Not a Ruelle operator".into());
+        }
+        Ok(Self {
+            matrix: raw.matrix,
+            potential: raw.potential,
+        })
+    }
+}
+
 impl RuelleOperator {
-    /// Create a Ruelle operator from a transition matrix and potential.
+    /// Create a Ruelle operator, `L[i][j] = T[i][j] exp(φ(j))`, from a
+    /// non-negative square matrix and a finite potential.
     pub fn new(transition: &DMatrix<f64>, potential: &DVector<f64>) -> Result<Self, String> {
-        if transition.nrows() != potential.len() {
+        let n = potential.len();
+        if transition.nrows() != n || transition.ncols() != n || n == 0 {
             return Err("Dimension mismatch".into());
         }
-        let n = potential.len();
-        let mut matrix = DMatrix::zeros(n, n);
-        for i in 0..n {
-            for j in 0..n {
-                // L_φ[i][j] = exp(φ(j)) * T[i][j]
-                matrix[(i, j)] = potential[j].exp() * transition[(i, j)];
-            }
+        let matrix = DMatrix::from_fn(n, n, |i, j| potential[j].exp() * transition[(i, j)]);
+        if !linalg::nonnegative(transition) || !linalg::square_finite(&matrix) {
+            return Err("Need non-negative entries and finite weights".into());
         }
         Ok(Self {
             matrix,
@@ -38,12 +58,9 @@ impl RuelleOperator {
         })
     }
 
-    /// Create from a 0-1 transition matrix with a constant potential.
-    pub fn with_constant_potential(transition: &DMatrix<f64>, beta: f64) -> Self {
-        let n = transition.nrows();
-        let potential = DVector::from_element(n, beta);
-        let matrix = transition.map(|x| x * beta.exp());
-        Self { matrix, potential }
+    /// Create with the same potential β on every state.
+    pub fn with_constant_potential(transition: &DMatrix<f64>, beta: f64) -> Result<Self, String> {
+        Self::new(transition, &DVector::from_element(transition.nrows(), beta))
     }
 
     /// Get the matrix.
@@ -56,43 +73,26 @@ impl RuelleOperator {
         self.matrix.nrows()
     }
 
-    /// Apply the Ruelle operator to a function.
+    /// Apply the Ruelle operator to a function. All NaN if the length does not
+    /// match.
     pub fn apply(&self, f: &DVector<f64>) -> DVector<f64> {
+        if f.len() != self.dim() {
+            return DVector::from_element(self.dim(), f64::NAN);
+        }
         &self.matrix * f
     }
 
-    /// Iterate n times.
+    /// Iterate n times. Entries overflow to infinity for large n and λ > 1.
     pub fn iterate(&self, n: usize) -> RuelleOperator {
-        if n == 0 {
-            RuelleOperator {
-                matrix: DMatrix::identity(self.dim(), self.dim()),
-                potential: self.potential.clone(),
-            }
-        } else {
-            let mut result = self.matrix.clone();
-            for _ in 1..n {
-                result = &self.matrix * &result;
-            }
-            RuelleOperator {
-                matrix: result,
-                potential: self.potential.clone(),
-            }
+        RuelleOperator {
+            matrix: linalg::power(&self.matrix, n),
+            potential: self.potential.clone(),
         }
     }
 
-    /// Compute the leading eigenvalue (spectral radius) via power iteration.
+    /// The leading eigenvalue (spectral radius), NaN if not found.
     pub fn leading_eigenvalue(&self) -> f64 {
-        let n = self.dim();
-        let mut v = DVector::from_element(n, 1.0 / n as f64);
-        for _ in 0..1000 {
-            let v_new = self.apply(&v);
-            let norm = v_new.norm();
-            if norm < 1e-20 {
-                return 0.0;
-            }
-            v = v_new / norm;
-        }
-        v.dot(&self.apply(&v))
+        linalg::perron_root(&self.matrix)
     }
 
     /// Compute the pressure: P(φ) = log(leading eigenvalue of L_φ).
@@ -100,60 +100,37 @@ impl RuelleOperator {
         self.leading_eigenvalue().ln()
     }
 
-    /// Find the eigenfunction corresponding to the leading eigenvalue.
-    pub fn leading_eigenfunction(&self) -> DVector<f64> {
-        let n = self.dim();
-        let mut v = DVector::from_element(n, 1.0 / n as f64);
-        for _ in 0..1000 {
-            let v_new = self.apply(&v);
-            let norm = v_new.norm();
-            if norm < 1e-20 {
-                break;
-            }
-            v = v_new / norm;
-        }
-        v
+    /// The positive eigenfunction of the leading eigenvalue, scaled to sum to
+    /// one. `None` unless the matrix is irreducible.
+    pub fn leading_eigenfunction(&self) -> Option<DVector<f64>> {
+        Some(linalg::perron(&self.matrix)?.right)
     }
 
-    /// Compute the dual (adjoint) operator for computing equilibrium measures.
+    /// Compute the dual (adjoint) operator.
     pub fn dual(&self) -> DMatrix<f64> {
         self.matrix.transpose()
     }
 
-    /// Compute the equilibrium measure via the dual operator.
-    pub fn equilibrium_measure(&self, max_iter: usize, tol: f64) -> DVector<f64> {
-        let dual = self.dual();
-        let n = self.dim();
-        let mut v = DVector::from_element(n, 1.0 / n as f64);
-        for _ in 0..max_iter {
-            let v_new = &dual * &v;
-            let sum: f64 = v_new.iter().sum();
-            if sum.abs() < 1e-20 {
-                break;
-            }
-            let v_new = v_new / sum;
-            let diff = (&v_new - &v).norm();
-            v = v_new;
-            if diff < tol {
-                break;
-            }
-        }
-        v
+    /// The equilibrium measure (left times right Perron eigenvector). `None`
+    /// unless the matrix is irreducible.
+    pub fn equilibrium_measure(&self) -> Option<DVector<f64>> {
+        Some(linalg::perron(&self.matrix)?.measure)
     }
 
-    /// Compute correlation: C_n(f, g) = ∫ f · L^n g dμ - (∫ f dμ)(∫ g dμ).
-    pub fn correlation(
-        &self,
-        f: &DVector<f64>,
-        g: &DVector<f64>,
-        n: usize,
-        mu: &DVector<f64>,
-    ) -> f64 {
-        let ln_g = self.iterate(n).apply(g);
-        let integral_f_ln_g: f64 = f.iter().zip(ln_g.iter()).zip(mu.iter()).map(|((fi, li), mi)| fi * li * mi).sum();
-        let integral_f: f64 = f.iter().zip(mu.iter()).map(|(fi, mi)| fi * mi).sum();
-        let integral_g: f64 = g.iter().zip(mu.iter()).map(|(gi, mi)| gi * mi).sum();
-        integral_f_ln_g - integral_f * integral_g
+    /// Correlation under the equilibrium measure μ: ∫f · (g after n steps) dμ
+    /// − ∫f dμ ∫g dμ, using the Markov chain `P[i][j] = L[i][j] h[j] / (λ h[i])`.
+    pub fn correlation(&self, f: &DVector<f64>, g: &DVector<f64>, n: usize) -> Option<f64> {
+        if f.len() != self.dim() || g.len() != self.dim() {
+            return None;
+        }
+        let p = linalg::perron(&self.matrix)?;
+        let chain = DMatrix::from_fn(self.dim(), self.dim(), |i, j| {
+            self.matrix[(i, j)] * p.right[j] / (p.root * p.right[i])
+        });
+        let later = linalg::power(&chain, n) * g;
+        let joint = p.measure.dot(&f.component_mul(&later));
+        let value = joint - p.measure.dot(f) * p.measure.dot(g);
+        value.is_finite().then_some(value)
     }
 }
 
@@ -207,7 +184,7 @@ mod tests {
         let t = DMatrix::from_row_slice(2, 2, &[0.5, 0.5, 0.5, 0.5]);
         let phi = DVector::from_vec(vec![0.0, 0.0]);
         let r = RuelleOperator::new(&t, &phi).unwrap();
-        let mu = r.equilibrium_measure(1000, 1e-12);
+        let mu = r.equilibrium_measure().unwrap();
         let sum: f64 = mu.iter().sum();
         assert_relative_eq!(sum, 1.0, epsilon = 1e-8);
     }
@@ -217,19 +194,19 @@ mod tests {
         let t = DMatrix::from_row_slice(2, 2, &[0.5, 0.5, 0.5, 0.5]);
         let phi = DVector::from_vec(vec![0.0, 0.0]);
         let r = RuelleOperator::new(&t, &phi).unwrap();
-        let mu = r.equilibrium_measure(1000, 1e-12);
         let f = DVector::from_vec(vec![1.0, -1.0]);
         let g = DVector::from_vec(vec![1.0, 0.0]);
-        let c0 = r.correlation(&f, &g, 0, &mu);
-        let c10 = r.correlation(&f, &g, 10, &mu);
-        // Correlation should decay
-        assert!(c10.abs() < c0.abs() + 0.1);
+        let c0 = r.correlation(&f, &g, 0).unwrap();
+        let c10 = r.correlation(&f, &g, 10).unwrap();
+        // Independent steps: correlation 1/2 now, none later.
+        assert_relative_eq!(c0, 0.5, epsilon = 1e-10);
+        assert_relative_eq!(c10, 0.0, epsilon = 1e-10);
     }
 
     #[test]
     fn test_constant_potential() {
         let t = DMatrix::from_row_slice(2, 2, &[0.5, 0.5, 0.5, 0.5]);
-        let r = RuelleOperator::with_constant_potential(&t, 0.0);
+        let r = RuelleOperator::with_constant_potential(&t, 0.0).unwrap();
         let v = DVector::from_vec(vec![1.0, 1.0]);
         let result = r.apply(&v);
         // exp(0) * 0.5 * [1+1] = 1.0 for each

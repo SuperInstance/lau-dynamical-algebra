@@ -16,8 +16,9 @@
 //! - [`ruelle`] — Ruelle operator
 //! - [`subshift`] — Subshift of finite type
 //! - [`entropy`] — Entropy of dynamical systems
-//! - [`lyapunov`] — Lyapunov spectrum via Oseledets theorem
+//! - [`lyapunov`] — Finite-time Lyapunov exponents
 
+mod linalg;
 pub mod transfer;
 pub mod koopman;
 pub mod cstar;

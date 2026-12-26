@@ -4,15 +4,22 @@
 //! (Kolmogorov-Sinai) entropy, conditional entropy, and mutual information.
 
 use nalgebra::{DMatrix, DVector};
-use serde::{Deserialize, Serialize};
 
 /// Compute the Shannon entropy of a probability distribution.
 /// H(p) = -Σ p_i log(p_i).
 pub fn shannon_entropy(prob: &[f64]) -> f64 {
+    if !weights(prob.iter()) {
+        return f64::NAN;
+    }
     prob.iter()
         .filter(|&&p| p > 0.0)
         .map(|&p| -p * p.ln())
         .sum()
+}
+
+/// Finite and non-negative throughout.
+fn weights<'a>(mut values: impl Iterator<Item = &'a f64>) -> bool {
+    values.all(|&p| p.is_finite() && p >= 0.0)
 }
 
 /// Compute the Shannon entropy of a DVector probability distribution.
@@ -22,6 +29,9 @@ pub fn shannon_entropy_vec(prob: &DVector<f64>) -> f64 {
 
 /// Compute joint entropy H(X, Y) from a joint distribution matrix.
 pub fn joint_entropy(joint: &DMatrix<f64>) -> f64 {
+    if !weights(joint.iter()) {
+        return f64::NAN;
+    }
     let mut h = 0.0;
     for val in joint.iter() {
         if *val > 0.0 {
@@ -33,6 +43,9 @@ pub fn joint_entropy(joint: &DMatrix<f64>) -> f64 {
 
 /// Compute conditional entropy H(X|Y) from a joint distribution.
 pub fn conditional_entropy(joint: &DMatrix<f64>) -> f64 {
+    if !weights(joint.iter()) {
+        return f64::NAN;
+    }
     let n_y = joint.ncols();
     let mut h = 0.0;
     for j in 0..n_y {
@@ -75,15 +88,20 @@ pub fn mutual_information(joint: &DMatrix<f64>) -> f64 {
 
 /// Compute topological entropy of a subshift from its adjacency matrix.
 pub fn topological_entropy_adjacency(adjacency: &DMatrix<f64>) -> f64 {
-    let n = adjacency.nrows();
-    let spectral = crate::spectral::spectral_decomposition(adjacency, n);
-    spectral.spectral_radius.ln()
+    crate::linalg::perron_root(adjacency).ln()
 }
 
 /// Kolmogorov-Sinai entropy of a Markov chain.
 /// h(μ) = -Σ_{i,j} μ[i] P[i][j] log(P[i][j]).
 pub fn kolmogorov_sinai_entropy(measure: &DVector<f64>, transition: &DMatrix<f64>) -> f64 {
     let n = measure.len();
+    if transition.nrows() != n
+        || transition.ncols() != n
+        || !weights(measure.iter())
+        || !weights(transition.iter())
+    {
+        return f64::NAN;
+    }
     let mut h = 0.0;
     for i in 0..n {
         for j in 0..n {
@@ -101,19 +119,23 @@ pub fn entropy_rate(measure: &DVector<f64>, transition: &DMatrix<f64>) -> f64 {
     kolmogorov_sinai_entropy(measure, transition)
 }
 
-/// Relative entropy (KL divergence) D(P || Q).
+/// Relative entropy (KL divergence) D(P || Q). Infinite when P has mass where Q
+/// has none; NaN for unequal lengths.
 pub fn kl_divergence(p: &[f64], q: &[f64]) -> f64 {
+    if p.len() != q.len() || !weights(p.iter()) || !weights(q.iter()) {
+        return f64::NAN;
+    }
     p.iter()
         .zip(q.iter())
-        .filter(|(&pi, &qi)| pi > 0.0 && qi > 0.0)
+        .filter(|(&pi, _)| pi > 0.0)
         .map(|(&pi, &qi)| pi * (pi / qi).ln())
         .sum()
 }
 
 /// Topological entropy via (1/n) log(|B_n|) for word counts.
 pub fn topological_entropy_from_counts(word_counts: &[f64]) -> f64 {
-    if word_counts.len() < 2 {
-        return 0.0;
+    if word_counts.len() < 2 || word_counts.iter().any(|&c| !(c > 0.0 && c.is_finite())) {
+        return f64::NAN;
     }
     // Linear regression on log(|B_n|) vs n
     let n = word_counts.len();
@@ -123,21 +145,21 @@ pub fn topological_entropy_from_counts(word_counts: &[f64]) -> f64 {
     let mut sum_xx = 0.0;
     for (i, &count) in word_counts.iter().enumerate() {
         let x = (i + 1) as f64;
-        let y = if count > 0.0 { count.ln() } else { 0.0 };
+        let y = count.ln();
         sum_x += x;
         sum_y += y;
         sum_xy += x * y;
         sum_xx += x * x;
     }
     let n_f = n as f64;
-    let slope = (n_f * sum_xy - sum_x * sum_y) / (n_f * sum_xx - sum_x * sum_x);
-    slope
+    (n_f * sum_xy - sum_x * sum_y) / (n_f * sum_xx - sum_x * sum_x)
 }
 
-/// Information dimension: lim_{ε→0} H(ε) / log(1/ε).
+/// Information dimension: the fitted slope of H(ε) against log(1/ε) over the
+/// given scales. It estimates the limit ε → 0; NaN when there is no fit.
 pub fn information_dimension(entropies: &[f64], scales: &[f64]) -> f64 {
     if entropies.len() != scales.len() || entropies.len() < 2 {
-        return 0.0;
+        return f64::NAN;
     }
     // Linear regression: H(ε) = -D * log(ε) + const
     let n = entropies.len();
