@@ -12,7 +12,7 @@ This crate provides a unified computational framework for the operator-theoretic
 |---|---|---|
 | `transfer` | Perron-Frobenius transfer operator | Invariant measures, finite-rank approximations |
 | `koopman` | Koopman operator (composition operator) | Dynamic Mode Decomposition (DMD), finite approximations |
-| `cstar` | C\*-algebra elements | Operator norms, positivity, adjoints, spectrum bounds |
+| `cstar` | C\*-algebra elements | Operator norms, positivity, adjoints |
 | `spectral` | Spectral decomposition | Eigenvalues, power iteration, spectral radius |
 | `zeta` | Dynamical zeta function ζ(z) = det(I − zT)⁻¹ | Poles, Taylor coefficients, radius of convergence |
 | `thermo` | Thermodynamic formalism | Topological pressure, equilibrium states, free energy |
@@ -183,7 +183,7 @@ Dynamical System T: X → X
         │                                            ergodicity
         │
         ├─→ Koopman Operator (composition)      ──→ Eigenfunctions
-        │                                            DMD modes
+        │                                            DMD fit    
         │                                            Spectral decomposition
         │
         ├─→ Ruelle Operator (weighted transfer)  ──→ Pressure P(φ)
