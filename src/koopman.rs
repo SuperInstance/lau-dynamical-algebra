@@ -38,7 +38,6 @@ impl KoopmanOperator {
         }
         // K = Y * X^pseudo_inverse via least squares: K^T = X^T \ Y^T
         // We solve K^T * x_cols = y_cols for each column
-        let n = x.nrows();
         let xt = x.transpose();
         let yt = y.transpose();
         
@@ -121,7 +120,6 @@ impl KoopmanOperator {
             let lambda: f64 = v.dot(&(&mat * &v));
             eigenvalues.push(num_complex::Complex::new(lambda, 0.0));
             // Deflate
-            let w = &mat * &v;
             if v.norm() > 1e-15 {
                 for i in 0..n {
                     for j in 0..n {

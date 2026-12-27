@@ -63,7 +63,6 @@ impl LyapunovSpectrum {
 
     /// Compute from a single matrix (finite-time Lyapunov exponents).
     pub fn from_matrix(matrix: &DMatrix<f64>, n_iter: usize) -> Self {
-        let dim = matrix.nrows();
         let mut jacobians = Vec::new();
         for _ in 0..n_iter {
             jacobians.push(matrix.clone());
@@ -225,7 +224,6 @@ pub fn finite_time_lyapunov(time_series: &[DVector<f64>], epsilon: f64) -> f64 {
         return 0.0;
     }
 
-    let dim = time_series[0].len();
     let n = time_series.len();
 
     // Estimate divergence rate of nearby trajectories

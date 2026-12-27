@@ -4,8 +4,7 @@
 //! how densities evolve under a dynamical system. For a map T: X → X, it acts
 //! on density functions f as: (Pf)(y) = Σ_{T(x)=y} f(x) / |T'(x)|.
 
-use nalgebra::{DMatrix, DVector, ComplexField};
-use num_complex::Complex;
+use nalgebra::{DMatrix, DVector};
 use serde::{Deserialize, Serialize};
 
 /// A transfer operator represented as a stochastic matrix over a finite partition.
@@ -111,7 +110,7 @@ impl TransferOperator {
     pub fn is_irreducible(&self) -> bool {
         let n = self.dim();
         let pn = self.iterate(n * n);
-        pn.matrix.iter().all(|&x| x > 0.0 || x.is_nan() == false) &&
+        pn.matrix.iter().all(|&x| x > 0.0 || !x.is_nan()) &&
             (0..n).all(|i| (0..n).any(|j| pn.matrix[(i,j)] > 1e-15))
     }
 
@@ -121,7 +120,6 @@ impl TransferOperator {
         let mut v = DVector::from_element(n, 1.0 / n as f64);
         for _ in 0..1000 {
             let v_new = self.apply(&v);
-            let lambda = v_new.dot(&v) / v.dot(&v);
             let norm = v_new.norm();
             if norm > 0.0 {
                 v = v_new / norm;
