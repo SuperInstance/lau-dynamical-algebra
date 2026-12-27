@@ -4,7 +4,6 @@
 //! (Kolmogorov-Sinai) entropy, conditional entropy, and mutual information.
 
 use nalgebra::{DMatrix, DVector};
-use serde::{Deserialize, Serialize};
 
 /// Compute the Shannon entropy of a probability distribution.
 /// H(p) = -Σ p_i log(p_i).
@@ -130,8 +129,7 @@ pub fn topological_entropy_from_counts(word_counts: &[f64]) -> f64 {
         sum_xx += x * x;
     }
     let n_f = n as f64;
-    let slope = (n_f * sum_xy - sum_x * sum_y) / (n_f * sum_xx - sum_x * sum_x);
-    slope
+    (n_f * sum_xy - sum_x * sum_y) / (n_f * sum_xx - sum_x * sum_x)
 }
 
 /// Information dimension: lim_{ε→0} H(ε) / log(1/ε).

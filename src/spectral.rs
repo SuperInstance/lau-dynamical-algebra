@@ -62,7 +62,7 @@ pub fn power_iteration(
     for _ in 0..max_iter {
         let v_new = matrix * &v;
         let norm = v_new.norm();
-        if norm < 1e-20 {
+        if norm < tol {
             break;
         }
         v = v_new / norm;

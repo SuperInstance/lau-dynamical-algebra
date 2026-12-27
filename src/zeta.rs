@@ -127,7 +127,7 @@ fn complex_determinant(mat: &DMatrix<Complex<f64>>) -> Complex<f64> {
     for j in 0..n {
         let cofactor = mat[(0, j)] * complex_determinant(&minor(mat, 0, j));
         let sign = if j % 2 == 0 { 1.0 } else { -1.0 };
-        det = det + cofactor * Complex::new(sign, 0.0);
+        det += cofactor * Complex::new(sign, 0.0);
     }
     det
 }
