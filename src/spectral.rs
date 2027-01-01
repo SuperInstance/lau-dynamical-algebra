@@ -1,8 +1,9 @@
 //! Spectral decomposition
 //!
 //! Spectral decomposition of operators arising in dynamical systems.
-//! Includes eigenvalue computation, spectral projections, and functional calculus.
+//! Includes eigenvalue computation (complex shifted QR), spectral projections, and functional calculus.
 
+use crate::linalg;
 use nalgebra::{DMatrix, DVector};
 use num_complex::Complex;
 use serde::{Deserialize, Serialize};
@@ -18,30 +19,24 @@ pub struct SpectralData {
     pub spectral_radius: f64,
 }
 
-/// Compute spectral decomposition using iterative methods.
+/// All eigenvalues, largest modulus first, the first `max_eigenvalues` of them
+/// with a unit eigenvector each. A defective matrix repeats a vector. For input
+/// that is not square and finite, or if the iteration fails, the lists are
+/// empty and the radius is NaN.
 pub fn spectral_decomposition(matrix: &DMatrix<f64>, max_eigenvalues: usize) -> SpectralData {
-    let n = matrix.nrows();
-    let n_find = max_eigenvalues.min(n);
-
-    let mut eigenvalues = Vec::new();
-    let mut eigenvectors = Vec::new();
-    let mut residual = matrix.clone();
-
-    for _ in 0..n_find {
-        let (lambda, v) = power_iteration(&residual, 500, 1e-12);
-        eigenvalues.push(lambda);
-        eigenvectors.push(v.clone());
-
-        // Deflation
-        for i in 0..n {
-            for j in 0..n {
-                residual[(i, j)] -= lambda.re * v[i].re * v[j].re;
-            }
-        }
-    }
-
-    let spectral_radius = eigenvalues.iter().map(|z| z.norm()).fold(0.0_f64, f64::max);
-
+    let Some(all) = sorted_eigenvalues(matrix) else {
+        return SpectralData {
+            eigenvalues: vec![],
+            eigenvectors: vec![],
+            spectral_radius: f64::NAN,
+        };
+    };
+    let spectral_radius = all.first().map_or(0.0, |z| z.norm());
+    let eigenvalues: Vec<_> = all.into_iter().take(max_eigenvalues).collect();
+    let eigenvectors = eigenvalues
+        .iter()
+        .filter_map(|&z| eigenvector(matrix, z))
+        .collect();
     SpectralData {
         eigenvalues,
         eigenvectors,
@@ -49,90 +44,131 @@ pub fn spectral_decomposition(matrix: &DMatrix<f64>, max_eigenvalues: usize) -> 
     }
 }
 
-/// Power iteration for dominant eigenvalue.
-pub fn power_iteration(
+fn sorted_eigenvalues(matrix: &DMatrix<f64>) -> Option<Vec<Complex<f64>>> {
+    let mut all = linalg::eigenvalues(&linalg::complex(matrix))?;
+    all.sort_by(|a, b| {
+        (b.norm(), b.re, b.im)
+            .partial_cmp(&(a.norm(), a.re, a.im))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Some(all)
+}
+
+/// The right singular vector of `A - zI` with the smallest singular value.
+fn eigenvector(matrix: &DMatrix<f64>, z: Complex<f64>) -> Option<DVector<Complex<f64>>> {
+    let mut shifted = linalg::complex(matrix);
+    for i in 0..shifted.nrows() {
+        shifted[(i, i)] -= z;
+    }
+    let svd = shifted.try_svd(false, true, f64::EPSILON, 10_000)?;
+    let (at, _) = svd.singular_values.argmin();
+    Some(svd.v_t?.row(at).adjoint())
+}
+
+/// An eigenvalue of largest modulus (largest real part among equals) and a
+/// unit eigenvector. `None` for unusable input.
+pub fn dominant_eigenpair(matrix: &DMatrix<f64>) -> Option<(Complex<f64>, DVector<Complex<f64>>)> {
+    let z = *sorted_eigenvalues(matrix)?.first()?;
+    Some((z, eigenvector(matrix, z)?))
+}
+
+/// Spectral (Riesz) projection onto the eigenspace of the real eigenvalue λ.
+/// Singular values of `A - λI` up to `tol` times the size of `A` count as zero.
+/// `None` if λ is not an eigenvalue or is defective.
+pub fn spectral_projection(
     matrix: &DMatrix<f64>,
-    max_iter: usize,
+    eigenvalue: f64,
     tol: f64,
-) -> (Complex<f64>, DVector<Complex<f64>>) {
-    let n = matrix.nrows();
-    let mut v = DVector::from_element(n, 1.0 / (n as f64).sqrt());
-
-    let mut lambda = 0.0;
-    for _ in 0..max_iter {
-        let v_new = matrix * &v;
-        let norm = v_new.norm();
-        if norm < tol {
-            break;
-        }
-        v = v_new / norm;
-        lambda = v.dot(&(matrix * &v));
+) -> Option<DMatrix<f64>> {
+    if !linalg::square_finite(matrix) || matrix.nrows() == 0 || !eigenvalue.is_finite() {
+        return None;
     }
-
-    (
-        Complex::new(lambda, 0.0),
-        v.map(|x| Complex::new(x, 0.0)),
-    )
+    let n = matrix.nrows();
+    let shifted = matrix - DMatrix::identity(n, n) * eigenvalue;
+    let svd = shifted.try_svd(true, true, f64::EPSILON, 10_000)?;
+    let (u, vt) = (svd.u?, svd.v_t?);
+    let cut = tol * matrix.norm().max(1.0);
+    let zero: Vec<usize> = (0..n).filter(|&i| svd.singular_values[i] <= cut).collect();
+    if zero.is_empty() {
+        return None;
+    }
+    // Right and left null vectors.
+    let right = DMatrix::from_fn(n, zero.len(), |i, k| vt[(zero[k], i)]);
+    let left = DMatrix::from_fn(n, zero.len(), |i, k| u[(i, zero[k])]);
+    let overlap = left.transpose() * &right;
+    let smallest = overlap
+        .clone()
+        .try_svd(false, false, f64::EPSILON, 10_000)?;
+    if smallest.singular_values.min() < 1e-8 {
+        return None;
+    }
+    Some(right * overlap.try_inverse()? * left.transpose())
 }
 
-/// Spectral projection onto the eigenspace of eigenvalue λ.
-pub fn spectral_projection(matrix: &DMatrix<f64>, eigenvalue: f64, tol: f64) -> DMatrix<f64> {
-    let n = matrix.nrows();
-    let mut projection = DMatrix::zeros(n, n);
-
-    let (_, v) = power_iteration(&(matrix.clone() - DMatrix::from_diagonal(&DVector::from_element(n, eigenvalue))), 200, tol);
-
-    for i in 0..n {
-        for j in 0..n {
-            projection[(i, j)] += v[i].re * v[j].re;
-        }
-    }
-    projection
-}
-
-/// Functional calculus for self-adjoint operators: evaluate f(A) using spectral decomposition.
-pub fn functional_calculus<F>(matrix: &DMatrix<f64>, f: F) -> DMatrix<f64>
+/// f(A) for a symmetric matrix. `None` if it is not symmetric: use
+/// [`matrix_exp`] for the exponential of a general matrix.
+pub fn functional_calculus<F>(matrix: &DMatrix<f64>, f: F) -> Option<DMatrix<f64>>
 where
     F: Fn(f64) -> f64,
 {
-    let n = matrix.nrows();
-    let spectral = spectral_decomposition(matrix, n);
-
-    let mut result = DMatrix::zeros(n, n);
-    for (k, &lambda) in spectral.eigenvalues.iter().enumerate() {
-        let v = &spectral.eigenvectors[k];
-        let f_lambda = f(lambda.re);
-        for i in 0..n {
-            for j in 0..n {
-                result[(i, j)] += f_lambda * v[i].re * v[j].re;
-            }
-        }
+    if !linalg::square_finite(matrix) || matrix != &matrix.transpose() {
+        return None;
     }
-    result
+    if matrix.nrows() == 0 {
+        return Some(matrix.clone());
+    }
+    let eigen = matrix.clone().try_symmetric_eigen(f64::EPSILON, 10_000)?;
+    let mapped = DMatrix::from_diagonal(&eigen.eigenvalues.map(f));
+    Some(&eigen.eigenvectors * mapped * eigen.eigenvectors.transpose())
 }
 
-/// Compute the matrix exponential exp(A) via spectral decomposition.
-pub fn matrix_exp(matrix: &DMatrix<f64>) -> DMatrix<f64> {
-    functional_calculus(matrix, |x| x.exp())
+/// exp(A) by scaling and squaring a Taylor series. `None` for input that is not
+/// square and finite, or a result that overflows.
+pub fn matrix_exp(matrix: &DMatrix<f64>) -> Option<DMatrix<f64>> {
+    if !linalg::square_finite(matrix) {
+        return None;
+    }
+    let n = matrix.nrows();
+    let norm = matrix.iter().map(|x| x.abs()).sum::<f64>();
+    if !norm.is_finite() {
+        return None;
+    }
+    let halvings = if norm > 0.5 {
+        (norm / 0.5).log2().ceil() as i32
+    } else {
+        0
+    };
+    let small = matrix * 0.5_f64.powi(halvings);
+    let mut term = DMatrix::identity(n, n);
+    let mut sum = term.clone();
+    for k in 1..=18 {
+        term = &term * &small / k as f64;
+        sum += &term;
+    }
+    for _ in 0..halvings {
+        sum = &sum * &sum;
+    }
+    sum.iter().all(|x| x.is_finite()).then_some(sum)
 }
 
 /// Compute the resolvent (zI - A)⁻¹.
 pub fn resolvent(matrix: &DMatrix<f64>, z: Complex<f64>) -> Option<DMatrix<Complex<f64>>> {
+    if !linalg::square_finite(matrix) || !z.re.is_finite() || !z.im.is_finite() {
+        return None;
+    }
     let n = matrix.nrows();
-    let z_matrix: DMatrix<Complex<f64>> = DMatrix::from_diagonal(&DVector::from_element(n, z))
-        - matrix.map(|x| Complex::new(x, 0.0));
+    let z_matrix: DMatrix<Complex<f64>> =
+        DMatrix::from_diagonal(&DVector::from_element(n, z)) - linalg::complex(matrix);
     z_matrix.try_inverse()
 }
 
-/// Compute the spectral gap (difference between top two eigenvalue magnitudes).
+/// Difference between the two largest eigenvalue moduli (the modulus itself for
+/// a 1x1 matrix). NaN if not known.
 pub fn spectral_gap(matrix: &DMatrix<f64>) -> f64 {
-    let spectral = spectral_decomposition(matrix, 2.min(matrix.nrows()));
-    if spectral.eigenvalues.len() >= 2 {
-        spectral.eigenvalues[0].norm() - spectral.eigenvalues[1].norm()
-    } else if spectral.eigenvalues.len() == 1 {
-        spectral.eigenvalues[0].norm()
-    } else {
-        0.0
+    match sorted_eigenvalues(matrix).as_deref() {
+        Some([a, b, ..]) => a.norm() - b.norm(),
+        Some([a]) => a.norm(),
+        _ => f64::NAN,
     }
 }
 
@@ -144,7 +180,7 @@ mod tests {
     #[test]
     fn test_power_iteration_diagonal() {
         let m = DMatrix::from_diagonal(&DVector::from_vec(vec![3.0, 1.0]));
-        let (lambda, v) = power_iteration(&m, 100, 1e-10);
+        let (lambda, _) = dominant_eigenpair(&m).unwrap();
         assert_relative_eq!(lambda.re, 3.0, epsilon = 1e-4);
     }
 
@@ -158,7 +194,7 @@ mod tests {
     #[test]
     fn test_functional_calculus_exp() {
         let m = DMatrix::from_diagonal(&DVector::from_vec(vec![0.0, 0.0]));
-        let exp_m = matrix_exp(&m);
+        let exp_m = matrix_exp(&m).unwrap();
         assert_relative_eq!(exp_m[(0, 0)], 1.0, epsilon = 1e-10);
         assert_relative_eq!(exp_m[(1, 1)], 1.0, epsilon = 1e-10);
     }
@@ -188,7 +224,7 @@ mod tests {
     #[test]
     fn test_spectral_projection_idempotent() {
         let m = DMatrix::from_diagonal(&DVector::from_vec(vec![2.0, 1.0]));
-        let p = spectral_projection(&m, 2.0, 1e-10);
+        let p = spectral_projection(&m, 2.0, 1e-10).unwrap();
         let p2 = &p * &p;
         assert_relative_eq!(p[(0, 0)], p2[(0, 0)], epsilon = 1e-8);
     }

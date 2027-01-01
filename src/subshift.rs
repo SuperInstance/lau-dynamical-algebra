@@ -4,11 +4,13 @@
 //! Σ_A = {x ∈ {0,...,n-1}^ℕ : A[x_i][x_{i+1}] = 1 for all i}.
 //! SFTs are fundamental objects in symbolic dynamics.
 
+use crate::linalg;
 use nalgebra::{DMatrix, DVector};
 use serde::{Deserialize, Serialize};
 
 /// A subshift of finite type.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "Raw")]
 pub struct SubshiftFiniteType {
     /// Adjacency/transition matrix (0-1 entries).
     adjacency: DMatrix<f64>,
@@ -16,12 +18,29 @@ pub struct SubshiftFiniteType {
     n_symbols: usize,
 }
 
+#[derive(Deserialize)]
+struct Raw {
+    adjacency: DMatrix<f64>,
+    n_symbols: usize,
+}
+
+impl TryFrom<Raw> for SubshiftFiniteType {
+    type Error = String;
+
+    fn try_from(raw: Raw) -> Result<Self, String> {
+        if raw.n_symbols != raw.adjacency.nrows() {
+            return Err("Symbol count does not match the matrix".into());
+        }
+        Self::new(raw.adjacency)
+    }
+}
+
 impl SubshiftFiniteType {
     /// Create an SFT from a 0-1 adjacency matrix.
     pub fn new(adjacency: DMatrix<f64>) -> Result<Self, String> {
         let n = adjacency.nrows();
-        if adjacency.ncols() != n {
-            return Err("Adjacency matrix must be square".into());
+        if adjacency.ncols() != n || n == 0 {
+            return Err("Adjacency matrix must be square and not empty".into());
         }
         // Validate entries are 0 or 1
         for i in 0..n {
@@ -38,8 +57,9 @@ impl SubshiftFiniteType {
         })
     }
 
-    /// Create a full shift on n symbols.
+    /// Create a full shift on n symbols (0 counts as 1).
     pub fn full_shift(n: usize) -> Self {
+        let n = n.max(1);
         Self {
             adjacency: DMatrix::from_element(n, n, 1.0),
             n_symbols: n,
@@ -69,140 +89,114 @@ impl SubshiftFiniteType {
         self.adjacency.iter().filter(|&&x| x == 1.0).count()
     }
 
-    /// Count the number of words of length n.
+    /// Count the words of length n. Infinity when too large for `f64`.
     pub fn count_words(&self, n: usize) -> f64 {
         if n == 0 {
             return 1.0;
         }
-        let an = self.adjacency.pow(n as u32 - 1);
-        an.iter().sum()
-    }
-
-    /// Compute the topological entropy h_top = lim (1/n) log(|B_n|).
-    /// This equals log(λ) where λ is the spectral radius of the adjacency matrix.
-    pub fn topological_entropy(&self) -> f64 {
-        let spectral = crate::spectral::spectral_decomposition(&self.adjacency, self.n_symbols);
-        spectral.spectral_radius.ln()
-    }
-
-    /// Get the transition matrix as a stochastic matrix (Parry measure).
-    pub fn parry_measure_matrix(&self) -> DMatrix<f64> {
-        let n = self.n_symbols;
-        let mut v_left = DVector::from_element(n, 1.0 / n as f64);
-        let mut v_right = DVector::from_element(n, 1.0 / n as f64);
-
-        // Left eigenvector
-        let at = self.adjacency.transpose();
-        for _ in 0..1000 {
-            let v_new = &at * &v_left;
-            let norm = v_new.norm();
-            if norm > 1e-20 {
-                v_left = v_new / norm;
-            }
-        }
-
-        // Right eigenvector
-        for _ in 0..1000 {
-            let v_new = &self.adjacency * &v_right;
-            let norm = v_new.norm();
-            if norm > 1e-20 {
-                v_right = v_new / norm;
-            }
-        }
-
-        // Normalize so that <v_left, v_right> = 1
-        let dot: f64 = v_left.dot(&v_right);
-        if dot.abs() > 1e-20 {
-            v_right /= dot;
-        }
-
-        // Parry measure stochastic matrix: P[i][j] = (1/λ) v_right[i] / v_left[i] * A[i][j] * v_left[j]
-        let lambda = v_left.dot(&(&self.adjacency * &v_right));
-        let mut p = DMatrix::zeros(n, n);
-        for i in 0..n {
-            for j in 0..n {
-                if self.adjacency[(i, j)] > 0.0 && lambda.abs() > 1e-20 && v_left[i].abs() > 1e-20 {
-                    p[(i, j)] = (1.0 / lambda) * v_right[i] / v_left[i]
-                        * self.adjacency[(i, j)]
-                        * v_left[j];
+        let mut counts = DVector::from_element(self.n_symbols, 1.0);
+        if n <= 4096 {
+            for _ in 1..n {
+                counts = &self.adjacency * counts;
+                if !counts.iter().all(|x| x.is_finite()) {
+                    return f64::INFINITY;
                 }
             }
+        } else {
+            counts = linalg::power(&self.adjacency, n - 1) * counts;
         }
-        p
+        let total = counts.sum();
+        // Infinity times a zero entry gives NaN, and only overflow can do that.
+        if total.is_finite() {
+            total
+        } else {
+            f64::INFINITY
+        }
     }
 
-    /// Compute the Parry measure (measure of maximal entropy).
-    pub fn parry_measure(&self) -> DVector<f64> {
-        let n = self.n_symbols;
-        let mut v_left = DVector::from_element(n, 1.0 / n as f64);
+    /// Topological entropy, the log of the spectral radius of the adjacency
+    /// matrix. Negative infinity when the shift has no infinite sequence.
+    pub fn topological_entropy(&self) -> f64 {
+        linalg::perron_root(&self.adjacency).ln()
+    }
 
-        let at = self.adjacency.transpose();
-        for _ in 0..1000 {
-            let v_new = &at * &v_left;
-            let sum: f64 = v_new.iter().sum();
-            if sum.abs() > 1e-20 {
-                v_left = v_new / sum;
-            }
-        }
-        let sum: f64 = v_left.iter().sum();
-        if sum > 0.0 {
-            v_left / sum
-        } else {
-            v_left
-        }
+    /// The Markov chain of maximal entropy, `P[i][j] = A[i][j] r[j] / (λ r[i])`,
+    /// rows summing to one. `None` unless the shift is irreducible.
+    pub fn parry_measure_matrix(&self) -> Option<DMatrix<f64>> {
+        let p = linalg::perron(&self.adjacency)?;
+        let n = self.n_symbols;
+        Some(DMatrix::from_fn(n, n, |i, j| {
+            self.adjacency[(i, j)] * p.right[j] / (p.root * p.right[i])
+        }))
+    }
+
+    /// The stationary distribution of that chain (left times right Perron
+    /// eigenvector). `None` unless the shift is irreducible.
+    pub fn parry_measure(&self) -> Option<DVector<f64>> {
+        Some(linalg::perron(&self.adjacency)?.measure)
     }
 
     /// Check if a word is allowed.
     pub fn is_allowed_word(&self, word: &[usize]) -> bool {
-        for i in 0..word.len().saturating_sub(1) {
-            let a = word[i];
-            let b = word[i + 1];
-            if a >= self.n_symbols || b >= self.n_symbols {
-                return false;
-            }
-            if self.adjacency[(a, b)] == 0.0 {
-                return false;
-            }
-        }
-        true
+        word.iter().all(|&s| s < self.n_symbols)
+            && word.windows(2).all(|w| self.adjacency[(w[0], w[1])] == 1.0)
     }
 
-    /// Enumerate all allowed words of a given length.
-    pub fn enumerate_words(&self, length: usize) -> Vec<Vec<usize>> {
+    /// All allowed words of a given length, in order. `None` when the list
+    /// would be too large (length over 10 000, or over ten million symbols).
+    pub fn enumerate_words(&self, length: usize) -> Option<Vec<Vec<usize>>> {
         if length == 0 {
-            return vec![vec![]];
+            return Some(vec![vec![]]);
         }
-        if length == 1 {
-            return (0..self.n_symbols).map(|i| vec![i]).collect();
+        if length > 10_000 || self.count_words(length) * length as f64 > 1e7 {
+            return None;
         }
-
-        let shorter = self.enumerate_words(length - 1);
+        // live[k][s]: s can be followed by k more symbols.
+        let n = self.n_symbols;
+        let mut live = vec![vec![true; n]];
+        for k in 1..length {
+            let next = (0..n)
+                .map(|s| (0..n).any(|t| self.adjacency[(s, t)] == 1.0 && live[k - 1][t]))
+                .collect();
+            live.push(next);
+        }
         let mut result = Vec::new();
-        for word in &shorter {
-            let last = word[word.len() - 1];
-            for s in 0..self.n_symbols {
-                if self.adjacency[(last, s)] == 1.0 {
-                    let mut new_word = word.clone();
-                    new_word.push(s);
-                    result.push(new_word);
+        let mut word: Vec<usize> = Vec::new();
+        let mut symbol = 0;
+        loop {
+            let remaining = length - 1 - word.len();
+            let next = (symbol..n).find(|&t| {
+                live[remaining][t] && word.last().is_none_or(|&s| self.adjacency[(s, t)] == 1.0)
+            });
+            match next {
+                Some(t) if remaining == 0 => {
+                    let mut full = word.clone();
+                    full.push(t);
+                    result.push(full);
+                    symbol = t + 1;
                 }
+                Some(t) => {
+                    word.push(t);
+                    symbol = 0;
+                }
+                None => match word.pop() {
+                    Some(last) => symbol = last + 1,
+                    None => return Some(result),
+                },
             }
         }
-        result
     }
 
-    /// Compute the zeta function of the SFT: ζ(z) = 1/det(I - zA).
+    /// The zeta function of the SFT, ζ(z) = 1/det(I − zA). Infinite at a pole.
     pub fn zeta_function(&self, z: f64) -> f64 {
         let n = self.n_symbols;
         let i_minus_za = DMatrix::identity(n, n) - self.adjacency.scale(z);
-        i_minus_za.determinant()
+        1.0 / i_minus_za.determinant()
     }
 
     /// Check if irreducible (strongly connected).
     pub fn is_irreducible(&self) -> bool {
-        let n = self.n_symbols;
-        let a_n = self.adjacency.pow((n * n) as u32);
-        a_n.iter().all(|&x| x > 0.0)
+        linalg::irreducible(&self.adjacency)
     }
 }
 
@@ -257,14 +251,14 @@ mod tests {
     #[test]
     fn test_enumerate_words() {
         let sft = SubshiftFiniteType::golden_mean();
-        let words = sft.enumerate_words(2);
+        let words = sft.enumerate_words(2).unwrap();
         assert_eq!(words.len(), 3); // 00, 01, 10
     }
 
     #[test]
     fn test_parry_measure_sums_to_one() {
         let sft = SubshiftFiniteType::golden_mean();
-        let mu = sft.parry_measure();
+        let mu = sft.parry_measure().unwrap();
         let sum: f64 = mu.iter().sum();
         assert_relative_eq!(sum, 1.0, epsilon = 1e-6);
     }

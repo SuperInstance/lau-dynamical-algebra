@@ -3,11 +3,13 @@
 //! Thermodynamic formalism connects statistical mechanics with dynamical systems.
 //! Key concepts include topological pressure, equilibrium states, and variational principles.
 
+use crate::linalg;
 use nalgebra::{DMatrix, DVector};
 use serde::{Deserialize, Serialize};
 
 /// Thermodynamic formalism for a subshift or symbolic system.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "Raw")]
 pub struct ThermodynamicSystem {
     /// Transition matrix (0-1 or weighted).
     transition: DMatrix<f64>,
@@ -15,10 +17,27 @@ pub struct ThermodynamicSystem {
     potential: DVector<f64>,
 }
 
+#[derive(Deserialize)]
+struct Raw {
+    transition: DMatrix<f64>,
+    potential: DVector<f64>,
+}
+
+impl TryFrom<Raw> for ThermodynamicSystem {
+    type Error = String;
+
+    fn try_from(raw: Raw) -> Result<Self, String> {
+        Self::new(raw.transition, raw.potential)
+    }
+}
+
 impl ThermodynamicSystem {
     /// Create a new thermodynamic system.
     pub fn new(transition: DMatrix<f64>, potential: DVector<f64>) -> Result<Self, String> {
-        if transition.nrows() != potential.len() {
+        if !linalg::nonnegative(&transition) || potential.iter().any(|x| !x.exp().is_finite()) {
+            return Err("Need a square non-negative matrix and finite weights".into());
+        }
+        if transition.nrows() != potential.len() || potential.is_empty() {
             return Err("Transition matrix and potential dimension mismatch".into());
         }
         Ok(Self {
@@ -56,93 +75,46 @@ pub fn ruelle_pf_matrix(system: &ThermodynamicSystem) -> DMatrix<f64> {
     matrix
 }
 
-/// Compute topological pressure via the leading eigenvalue of the RPF operator.
-/// P(φ) = log(λ) where λ is the spectral radius of L_φ.
+/// Topological pressure P(φ) = log(spectral radius of L_φ), NaN if not found.
 pub fn topological_pressure(system: &ThermodynamicSystem) -> f64 {
-    let rpf = ruelle_pf_matrix(system);
-    let n = rpf.nrows();
-    let mut v = DVector::from_element(n, 1.0 / n as f64);
-    for _ in 0..1000 {
-        let v_new = &rpf * &v;
-        let norm = v_new.norm();
-        if norm < 1e-20 {
-            return f64::NEG_INFINITY;
-        }
-        v = v_new / norm;
-    }
-    let lambda: f64 = v.dot(&(&rpf * &v));
-    lambda.abs().ln()
+    linalg::perron_root(&ruelle_pf_matrix(system)).ln()
 }
 
-/// Compute the equilibrium state (Gibbs measure) for the potential.
-pub fn equilibrium_state(system: &ThermodynamicSystem, max_iter: usize, tol: f64) -> DVector<f64> {
-    let rpf = ruelle_pf_matrix(system);
-    let n = rpf.nrows();
-    let mut v = DVector::from_element(n, 1.0 / n as f64);
-    for _ in 0..max_iter {
-        let v_new = &rpf * &v;
-        let sum: f64 = v_new.iter().sum();
-        if sum.abs() < 1e-20 {
-            break;
-        }
-        let v_new = v_new / sum;
-        let diff = (&v_new - &v).norm();
-        v = v_new;
-        if diff < tol {
-            break;
-        }
-    }
-    // Normalize to probability
-    let sum: f64 = v.iter().sum();
-    if sum > 0.0 {
-        v / sum
-    } else {
-        v
-    }
+/// The equilibrium state (Gibbs measure): left times right Perron eigenvector
+/// of L_φ. `None` unless the transition matrix is irreducible.
+pub fn equilibrium_state(system: &ThermodynamicSystem) -> Option<DVector<f64>> {
+    Some(linalg::perron(&ruelle_pf_matrix(system))?.measure)
 }
 
-/// Variational principle: sup over invariant measures μ of (h(μ) + ∫φ dμ).
-/// Here we compute the integral of φ with respect to μ.
+/// ∫φ dμ. NaN if the lengths differ.
 pub fn potential_integral(potential: &DVector<f64>, measure: &DVector<f64>) -> f64 {
+    if potential.len() != measure.len() {
+        return f64::NAN;
+    }
     potential.dot(measure)
 }
 
 /// Compute the measure-theoretic entropy of an invariant measure μ
 /// for a Markov chain with transition matrix P.
-/// h(μ) = -Σ_{i,j} μ[i] P[i][j] log(P[i][j])
+/// h(μ) = -Σ_{i,j} μ[i] P[i][j] log(P[i][j]), with P row-stochastic.
 pub fn measure_entropy(measure: &DVector<f64>, transition: &DMatrix<f64>) -> f64 {
-    let n = measure.len();
-    let mut h = 0.0;
-    for i in 0..n {
-        for j in 0..n {
-            let p_ij = transition[(i, j)];
-            if p_ij > 0.0 {
-                h -= measure[i] * p_ij * p_ij.ln();
-            }
-        }
-    }
-    h
+    crate::entropy::kolmogorov_sinai_entropy(measure, transition)
 }
 
-/// The free energy F(φ) = P(φ) - sup ∫φ dμ.
-pub fn free_energy(system: &ThermodynamicSystem) -> f64 {
-    let pressure = topological_pressure(system);
-    let eq_state = equilibrium_state(system, 1000, 1e-12);
-    let integral = potential_integral(&system.potential, &eq_state);
-    pressure - integral
+/// P(φ) − ∫φ dμ for the equilibrium state μ. For a 0-1 transition matrix this
+/// is the entropy of μ.
+pub fn free_energy(system: &ThermodynamicSystem) -> Option<f64> {
+    let state = equilibrium_state(system)?;
+    let value = topological_pressure(system) - potential_integral(&system.potential, &state);
+    value.is_finite().then_some(value)
 }
 
-/// Check if a measure μ is an equilibrium state for potential φ.
-/// This means h(μ) + ∫φ dμ = P(φ).
-pub fn is_equilibrium(
-    measure: &DVector<f64>,
-    system: &ThermodynamicSystem,
-    tol: f64,
-) -> bool {
-    let pressure = topological_pressure(system);
-    let integral = potential_integral(&system.potential, measure);
-    let entropy = measure_entropy(measure, &system.transition);
-    (entropy + integral - pressure).abs() < tol
+/// Whether μ is within `tol` of the equilibrium state in every entry. False when
+/// there is no unique equilibrium state to compare with.
+pub fn is_equilibrium(measure: &DVector<f64>, system: &ThermodynamicSystem, tol: f64) -> bool {
+    equilibrium_state(system).is_some_and(|state| {
+        state.len() == measure.len() && state.iter().zip(measure).all(|(a, b)| (a - b).abs() <= tol)
+    })
 }
 
 #[cfg(test)]
@@ -165,7 +137,7 @@ mod tests {
         let t = DMatrix::from_row_slice(2, 2, &[0.5, 0.5, 0.5, 0.5]);
         let phi = DVector::from_vec(vec![0.0, 0.0]);
         let sys = ThermodynamicSystem::new(t, phi).unwrap();
-        let eq = equilibrium_state(&sys, 1000, 1e-12);
+        let eq = equilibrium_state(&sys).unwrap();
         let sum: f64 = eq.iter().sum();
         assert_relative_eq!(sum, 1.0, epsilon = 1e-8);
     }
@@ -208,8 +180,8 @@ mod tests {
         let t = DMatrix::from_row_slice(2, 2, &[0.5, 0.5, 0.5, 0.5]);
         let phi = DVector::from_vec(vec![0.0, 0.0]);
         let sys = ThermodynamicSystem::new(t, phi).unwrap();
-        let fe = free_energy(&sys);
+        let fe = free_energy(&sys).unwrap();
         // Free energy should be approximately 0 for zero potential
-        assert!(fe.abs() < 0.5);
+        assert_relative_eq!(fe, 0.0, epsilon = 1e-10);
     }
 }

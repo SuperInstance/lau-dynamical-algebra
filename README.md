@@ -2,7 +2,7 @@
 
 **Operator algebras and ergodic theory for dynamical systems — in pure Rust.**
 
-This crate provides a unified computational framework for the operator-theoretic study of dynamical systems. It brings together transfer operators (Perron-Frobenius), Koopman operators, C\*-algebra elements, spectral analysis, dynamical zeta functions, thermodynamic formalism, Ruelle operators, subshifts of finite type, entropy theory, and Lyapunov exponents — all with first-class matrix operations and 87 property-tested unit tests.
+This crate provides a unified computational framework for the operator-theoretic study of dynamical systems. It brings together transfer operators (Perron-Frobenius), Koopman operators, C\*-algebra elements, spectral analysis, dynamical zeta functions, thermodynamic formalism, Ruelle operators, subshifts of finite type, entropy theory, and Lyapunov exponents — all on finite matrices.
 
 ---
 
@@ -12,14 +12,14 @@ This crate provides a unified computational framework for the operator-theoretic
 |---|---|---|
 | `transfer` | Perron-Frobenius transfer operator | Invariant measures, finite-rank approximations |
 | `koopman` | Koopman operator (composition operator) | Dynamic Mode Decomposition (DMD), finite approximations |
-| `cstar` | C\*-algebra elements | Operator norms, positivity, adjoints, spectrum bounds |
+| `cstar` | C\*-algebra elements | Operator norms, positivity, adjoints |
 | `spectral` | Spectral decomposition | Eigenvalues, power iteration, spectral radius |
 | `zeta` | Dynamical zeta function ζ(z) = det(I − zT)⁻¹ | Poles, Taylor coefficients, radius of convergence |
 | `thermo` | Thermodynamic formalism | Topological pressure, equilibrium states, free energy |
 | `ruelle` | Ruelle operator with potential | Leading eigenvalue, pressure, equilibrium measure, correlations |
 | `subshift` | Subshifts of finite type (SFT) | Topological entropy, Parry measure, word enumeration, zeta function |
 | `entropy` | Entropy theory | Shannon, Kolmogorov-Sinai, conditional, KL divergence, information dimension |
-| `lyapunov` | Lyapunov spectrum via Oseledets theorem | QR-based exponents, Pesin entropy, Kaplan-Yorke dimension |
+| `lyapunov` | Finite-time Lyapunov exponents | QR-based exponents, Pesin entropy, Kaplan-Yorke dimension |
 
 ---
 
@@ -33,7 +33,7 @@ In ergodic theory, a dynamical system *T : X → X* is studied not by tracking i
 
 These operators live in **C\*-algebras** — Banach \*-algebras with a norm satisfying ‖a\*a‖ = ‖a‖². Their spectral properties encode everything: mixing rates, entropy, equilibrium states, and the distribution of periodic orbits (via zeta functions).
 
-This crate makes all of that computational. You build matrices, compose operators, and extract spectral invariants — with the mathematical structures enforced by the type system.
+This crate makes all of that computational. You build matrices, compose operators, and extract spectral invariants — with invalid input reported as an error, `None` or NaN.
 
 ---
 
@@ -43,17 +43,12 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-lau-dynamical-algebra = { git = "https://github.com/SuperInstance/lau-dynamical-algebra" }
+lau-dynamical-algebra = "0.2"
+nalgebra = "0.33"
+num-complex = "0.4"
 ```
 
-Or publish to [crates.io](https://crates.io) and use:
-
-```toml
-[dependencies]
-lau-dynamical-algebra = "0.1"
-```
-
-Requires **Rust 2021 edition** (MSRV 1.56+).
+Versions: see crates.io. Needs a recent stable Rust (2021 edition).
 
 ### Dependencies
 
@@ -71,15 +66,15 @@ Requires **Rust 2021 edition** (MSRV 1.56+).
 ### Transfer operator and invariant measure
 
 ```rust
-use nalgebra::{DMatrix, DVector};
 use lau_dynamical_algebra::transfer::TransferOperator;
+use nalgebra::DMatrix;
 
-// Build a stochastic transition matrix (2-state Markov chain)
+// A 2-state Markov chain, rows summing to 1
 let t = DMatrix::from_row_slice(2, 2, &[0.7, 0.3, 0.4, 0.6]);
-let op = TransferOperator::new(t);
+let op = TransferOperator::from_row_stochastic(t).unwrap();
 
-// Compute the invariant measure (stationary distribution)
-let mu = op.invariant_measure(1000, 1e-12);
+// The unique stationary distribution
+let mu = op.invariant_measure().unwrap();
 println!("Invariant measure: {:.4}, {:.4}", mu[0], mu[1]);
 // → 0.5714, 0.4286
 ```
@@ -87,8 +82,9 @@ println!("Invariant measure: {:.4}, {:.4}", mu[0], mu[1]);
 ### Dynamical zeta function
 
 ```rust
-use num_complex::Complex;
 use lau_dynamical_algebra::zeta::DynamicalZeta;
+use nalgebra::{DMatrix, DVector};
+use num_complex::Complex;
 
 let t = DMatrix::from_diagonal(&DVector::from_vec(vec![0.5, 0.3]));
 let zeta = DynamicalZeta::new(t);
@@ -96,29 +92,27 @@ let zeta = DynamicalZeta::new(t);
 // Evaluate ζ(z) at a point
 let val = zeta.evaluate(Complex::new(0.5, 0.0));
 
-// Poles are reciprocals of eigenvalues of T
+// Poles are reciprocals of the eigenvalues of T, complex ones too
 let poles = zeta.poles();
 
 // Taylor coefficients: c_n = Tr(T^n) / n
-let coeffs = zeta.taylor_coefficients(5);
+let coeffs = zeta.taylor_coefficients(5).unwrap();
 ```
 
-### Lyapunov exponents and chaos detection
+### Lyapunov exponents
 
 ```rust
 use lau_dynamical_algebra::lyapunov::LyapunovSpectrum;
+use nalgebra::{DMatrix, DVector};
 
 // Diagonal map: one expanding, one contracting direction
-let m = DMatrix::from_diagonal(&DVector::from_vec(vec![2.0, 0.5]));
-let spectrum = LyapunovSpectrum::from_matrix(&m, 100);
+let m = DMatrix::from_diagonal(&DVector::from_vec(vec![2.0, 0.25]));
+let spectrum = LyapunovSpectrum::from_matrix(&m, 100).unwrap();
 
-assert!(spectrum.is_chaotic());         // has positive exponent
-assert!(spectrum.is_dissipative());     // sum < 0
+assert!(spectrum.is_chaotic()); // a positive exponent
+assert!(spectrum.is_dissipative()); // sum < 0
 
-// Pesin entropy: h = Σ λ⁺
-let h = spectrum.pesin_entropy();
-
-// Kaplan-Yorke (fractal) dimension
+let h = spectrum.pesin_entropy(); // Σ λ⁺
 let d_ky = spectrum.kaplan_yorke_dimension();
 ```
 
@@ -133,149 +127,47 @@ let sft = SubshiftFiniteType::golden_mean();
 // Topological entropy = log(golden ratio)
 let h = sft.topological_entropy();
 
-// Enumerate all allowed words of length 3
-let words = sft.enumerate_words(3);
+// All allowed words of length 3
+let words = sft.enumerate_words(3).unwrap();
 // → [[0,0,0], [0,0,1], [0,1,0], [1,0,0], [1,0,1]]
 
 // Parry measure (measure of maximal entropy)
-let mu = sft.parry_measure();
+let mu = sft.parry_measure().unwrap();
 ```
 
 ### Thermodynamic formalism
 
 ```rust
-use lau_dynamical_algebra::thermo::ThermodynamicSystem;
+use lau_dynamical_algebra::thermo::{equilibrium_state, topological_pressure, ThermodynamicSystem};
+use nalgebra::{DMatrix, DVector};
 
-let t = DMatrix::from_row_slice(2, 2, &[0.5, 0.5, 0.5, 0.5]);
+let t = DMatrix::from_row_slice(2, 2, &[1.0, 1.0, 1.0, 0.0]);
 let phi = DVector::from_vec(vec![0.0, 0.0]);
 let sys = ThermodynamicSystem::new(t, phi).unwrap();
 
-// Topological pressure = log(leading eigenvalue of RPF operator)
+// Topological pressure = log(spectral radius of the RPF matrix)
 let pressure = topological_pressure(&sys);
 
 // Equilibrium (Gibbs) state
-let eq = equilibrium_state(&sys, 1000, 1e-12);
+let eq = equilibrium_state(&sys).unwrap();
 ```
 
 ---
 
 ## API Reference
 
-### `transfer` — Perron-Frobenius Transfer Operator
-
-| Signature | Description |
+| Module | Items |
 |---|---|
-| `TransferOperator::new(matrix)` | Build from a stochastic matrix |
-| `op.apply(f)` | Apply operator to a density vector |
-| `op.iterate(n)` | Compose operator *n* times |
-| `op.invariant_measure(max_iter, tol)` | Fixed-point stationary distribution |
-| `op.leading_eigenvalue()` | Spectral radius via power iteration |
-| `op.adjoint()` | Dual (Koopman-like) operator |
-
-### `koopman` — Koopman Operator & DMD
-
-| Signature | Description |
-|---|---|
-| `KoopmanOperator::from_data(X, Y, basis)` | Construct from snapshot matrices |
-| `koop.apply(f)` | Pull back an observable |
-| `koop.dmd_eigenvalues()` | Dynamic Mode Decomposition eigenvalues |
-| `koop.dmd_modes()` | DMD mode vectors |
-| `koop.finite_approx(basis)` | Galerkin projection onto basis functions |
-
-### `cstar` — C\*-Algebra Elements
-
-| Signature | Description |
-|---|---|
-| `CStarElement::new(matrix)` | Wrap a matrix as a C\*-element |
-| `el.norm()` | Operator norm (largest singular value) |
-| `el.is_positive(tol)` | Check positive semi-definiteness |
-| `el.is_self_adjoint(tol)` | Check Hermiticity |
-| `el.adjoint()` | Conjugate transpose |
-| `el.spectrum_bounds()` | Gershgorin circle bounds |
-
-### `spectral` — Spectral Decomposition
-
-| Signature | Description |
-|---|---|
-| `spectral_decomposition(mat, n)` | Eigenvalues + spectral radius |
-| `power_iteration(mat, n_iter)` | Leading eigenvector/value pair |
-
-### `zeta` — Dynamical Zeta Function
-
-| Signature | Description |
-|---|---|
-| `DynamicalZeta::new(operator)` | Build ζ(z) from transfer operator |
-| `zeta.evaluate(z)` | Evaluate ζ(z) = 1/det(I − zT) |
-| `zeta.determinant(z)` | Compute det(I − zT) |
-| `zeta.poles()` | Poles = 1/λᵢ (reciprocals of eigenvalues) |
-| `zeta.taylor_coefficients(order)` | cₙ = Tr(Tⁿ)/n |
-| `zeta.radius_of_convergence()` | 1/spectral_radius(T) |
-| `zeta.derivative_log_zeta(z, h)` | d/dz log ζ(z) via finite differences |
-
-### `thermo` — Thermodynamic Formalism
-
-| Signature | Description |
-|---|---|
-| `ThermodynamicSystem::new(transition, potential)` | Build system with transition matrix + potential |
-| `ruelle_pf_matrix(&sys)` | Ruelle-Perron-Frobenius operator matrix |
-| `topological_pressure(&sys)` | log(leading eigenvalue of RPF operator) |
-| `equilibrium_state(&sys, max_iter, tol)` | Gibbs/equilibrium measure |
-| `measure_entropy(mu, transition)` | Kolmogorov-Sinai entropy of μ |
-| `potential_integral(phi, mu)` | ∫φ dμ |
-| `free_energy(&sys)` | P(φ) − sup ∫φ dμ |
-| `is_equilibrium(mu, &sys, tol)` | Check variational principle equality |
-
-### `ruelle` — Ruelle Operator
-
-| Signature | Description |
-|---|---|
-| `RuelleOperator::new(transition, potential)` | Weighted transfer operator |
-| `r.apply(f)` | Apply L\_φ to function f |
-| `r.pressure()` | log(leading eigenvalue) |
-| `r.leading_eigenfunction()` | Eigenfunction of leading eigenvalue |
-| `r.equilibrium_measure(max_iter, tol)` | Equilibrium state via dual operator |
-| `r.correlation(f, g, n, mu)` | Cₙ(f,g) = ∫f·Lⁿg dμ − (∫f dμ)(∫g dμ) |
-| `r.dual()` | Adjoint operator |
-
-### `subshift` — Subshifts of Finite Type
-
-| Signature | Description |
-|---|---|
-| `SubshiftFiniteType::new(adjacency)` | From 0-1 adjacency matrix |
-| `SubshiftFiniteType::full_shift(n)` | Full shift on *n* symbols |
-| `SubshiftFiniteType::golden_mean()` | Classic golden mean shift |
-| `sft.topological_entropy()` | log(λ\_max) of adjacency matrix |
-| `sft.count_words(n)` | Number of allowed words of length *n* |
-| `sft.enumerate_words(length)` | List all allowed words |
-| `sft.parry_measure()` | Measure of maximal entropy |
-| `sft.zeta_function(z)` | det(I − zA) |
-| `sft.is_irreducible()` | Check strong connectivity |
-
-### `entropy` — Entropy Theory
-
-| Signature | Description |
-|---|---|
-| `shannon_entropy(prob)` | H(p) = −Σ pᵢ log pᵢ |
-| `joint_entropy(joint)` | H(X,Y) from joint distribution |
-| `conditional_entropy(joint)` | H(X\|Y) |
-| `mutual_information(joint)` | I(X;Y) = H(X) + H(Y) − H(X,Y) |
-| `kolmogorov_sinai_entropy(mu, P)` | Markov chain KS entropy |
-| `kl_divergence(p, q)` | D(P‖Q) |
-| `topological_entropy_from_counts(counts)` | From word count growth rates |
-| `information_dimension(entropies, scales)` | Fractal information dimension |
-
-### `lyapunov` — Lyapunov Spectrum & Oseledets
-
-| Signature | Description |
-|---|---|
-| `LyapunovSpectrum::from_jacobians(jacobians)` | QR-based from trajectory Jacobians |
-| `LyapunovSpectrum::from_matrix(M, n_iter)` | From repeated matrix application |
-| `spectrum.is_chaotic()` | Any positive exponent? |
-| `spectrum.is_dissipative()` | Sum of exponents < 0? |
-| `spectrum.pesin_entropy()` | h = Σ λ⁺ |
-| `spectrum.kaplan_yorke_dimension()` | Fractal dimension estimate |
-| `oseledets_splitting(jacobians, tol)` | Lyapunov subspaces |
-| `finite_time_lyapunov(series, ε)` | From time series via nearest-neighbor |
+| `transfer::TransferOperator` | `from_stochastic_matrix`, `from_row_stochastic`, `from_map`, `apply`, `iterate`, `invariant_measure`, `is_irreducible`, `perron_frobenius_eigenvalue` |
+| `koopman::KoopmanOperator` | `new`, `from_transfer_matrix`, `from_dmd`, `from_trajectories`, `apply`, `iterate`, `eigenvalues`, `spectral_radius`, `is_unitary` |
+| `cstar` | `AlgebraElement` (norm, adjoint, trace, positivity), `EvolutionAlgebra` (powers, polynomials, spectral radius) |
+| `spectral` | `spectral_decomposition`, `dominant_eigenpair`, `spectral_projection`, `functional_calculus` (symmetric only), `matrix_exp`, `resolvent`, `spectral_gap` |
+| `zeta::DynamicalZeta` | `evaluate`, `determinant`, `log_zeta`, `poles`, `derivative_log_zeta`, `taylor_coefficients`, `radius_of_convergence` |
+| `thermo` | `ThermodynamicSystem`, `ruelle_pf_matrix`, `topological_pressure`, `equilibrium_state`, `measure_entropy`, `potential_integral`, `free_energy`, `is_equilibrium` |
+| `ruelle::RuelleOperator` | `new`, `with_constant_potential`, `apply`, `iterate`, `pressure`, `leading_eigenvalue`, `leading_eigenfunction`, `equilibrium_measure`, `correlation`, `dual` |
+| `subshift::SubshiftFiniteType` | `new`, `full_shift`, `golden_mean`, `count_words`, `enumerate_words`, `topological_entropy`, `parry_measure`, `parry_measure_matrix`, `zeta_function`, `is_irreducible` |
+| `entropy` | Shannon, joint, conditional, mutual information, Kolmogorov-Sinai, KL divergence, entropy from word counts, information dimension |
+| `lyapunov` | `LyapunovSpectrum`, `finite_time_lyapunov` |
 
 ---
 
@@ -291,7 +183,7 @@ Dynamical System T: X → X
         │                                            ergodicity
         │
         ├─→ Koopman Operator (composition)      ──→ Eigenfunctions
-        │                                            DMD modes
+        │                                            DMD fit    
         │                                            Spectral decomposition
         │
         ├─→ Ruelle Operator (weighted transfer)  ──→ Pressure P(φ)
@@ -307,11 +199,10 @@ Each operator is represented as a finite-dimensional matrix (Galerkin projection
 
 ### Numerical methods
 
-- **Power iteration** for leading eigenvalues/eigenvectors (transfer, Koopman, Ruelle, spectral)
-- **QR decomposition** (Gram-Schmidt) for Lyapunov exponents — the standard Benettin algorithm
-- **Cofactor expansion** for determinants of complex matrices (zeta function)
-- **Gershgorin circles** for spectral bounds (C\*-algebra)
-- **Deflation** for multi-eigenvalue extraction (zeta poles)
+- **Shifted QR** (complex) for eigenvalues
+- **Power iteration with Collatz–Wielandt bounds** for Perron roots and vectors of non-negative matrices
+- **QR decomposition** (Householder) for Lyapunov exponents — the standard Benettin algorithm
+- **LU decomposition** for determinants (zeta function)
 - **Linear regression** for entropy from word counts and information dimension
 
 ---
@@ -386,32 +277,15 @@ By the **Oseledets multiplicative ergodic theorem**, for a.e. trajectory of a sm
 
 exists and gives the **Lyapunov spectrum** *λ₁ ≥ λ₂ ≥ … ≥ λ\_d*. These measure exponential expansion/contraction rates:
 
-- **Chaotic** ↔ at least one λᵢ > 0
-- **Pesin's formula**: h = Σ λᵢ⁺ (entropy = sum of positive exponents)
+- A positive λᵢ on a bounded orbit is the usual sign of chaos
+- **Pesin's formula**: h = Σ λᵢ⁺ for SRB measures (in general an upper bound)
 - **Kaplan-Yorke dimension**: D\_KY = j + (Σᵢ₌₁ʲ λᵢ)/|λ\_{j+1}| where j maximizes the partial sum ≥ 0
 
 The QR-based algorithm decomposes the product *Jₙ · Jₙ₋₁ · … · J₁ = QₙRₙ · … · Q₁R₁* and reads the Lyapunov exponents from the diagonal of the accumulated *R* matrices.
 
 ---
 
-## Test Coverage
-
-87 unit tests covering all 10 modules:
-
-| Module | Tests | Key Assertions |
-|---|---|---|
-| `transfer` | 9 | Invariant measures, adjoints, leading eigenvalues |
-| `koopman` | 9 | DMD eigenvalues, finite approximations, basis projections |
-| `cstar` | 9 | Norms, positivity, self-adjointness, Gershgorin bounds |
-| `spectral` | 6 | Eigenvalues, spectral radius, power iteration |
-| `zeta` | 8 | Evaluation, poles, Taylor coefficients, convergence radius |
-| `thermo` | 7 | Pressure, equilibrium states, entropy, dimension validation |
-| `ruelle` | 7 | Pressure, equilibrium measures, correlation decay |
-| `subshift` | 11 | Golden mean entropy, word counting, Parry measure, irreducibility |
-| `entropy` | 12 | Shannon, conditional, mutual info, KL, topological, info dimension |
-| `lyapunov` | 9 | Chaotic/dissipative/conservative checks, Pesin, Kaplan-Yorke |
-
-Run with:
+## Tests
 
 ```bash
 cargo test
@@ -424,6 +298,7 @@ cargo test
 ```
 src/
 ├── lib.rs            # Module re-exports
+├── linalg.rs         # Eigenvalues and Perron data (private)
 ├── transfer.rs       # Perron-Frobenius transfer operator
 ├── koopman.rs        # Koopman operator & DMD
 ├── cstar.rs          # C*-algebra elements
@@ -433,7 +308,7 @@ src/
 ├── ruelle.rs         # Ruelle operator
 ├── subshift.rs       # Subshifts of finite type
 ├── entropy.rs        # Entropy theory
-└── lyapunov.rs       # Lyapunov spectrum & Oseledets
+└── lyapunov.rs       # Lyapunov exponents
 ```
 
 ---

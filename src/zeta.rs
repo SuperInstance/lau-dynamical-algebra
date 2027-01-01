@@ -3,7 +3,8 @@
 //! The dynamical zeta function encodes periodic orbit information of a dynamical
 //! system. For a transfer operator T, ζ(z) = det(I − zT)⁻¹.
 
-use nalgebra::{DMatrix, DVector};
+use crate::linalg;
+use nalgebra::DMatrix;
 use num_complex::Complex;
 use serde::{Deserialize, Serialize};
 
@@ -20,13 +21,11 @@ impl DynamicalZeta {
         Self { operator }
     }
 
-    /// Evaluate ζ(z) = 1 / det(I − zT).
+    /// Evaluate ζ(z) = 1 / det(I − zT). Infinite at a pole, NaN if the
+    /// operator is not square.
     pub fn evaluate(&self, z: Complex<f64>) -> Complex<f64> {
-        let n = self.operator.nrows();
-        let i_minus_zt: DMatrix<Complex<f64>> = DMatrix::identity(n, n)
-            - self.operator.map(|x| z * Complex::new(x, 0.0));
-        let det = complex_determinant(&i_minus_zt);
-        if det.norm() < 1e-20 {
+        let det = self.determinant(z);
+        if det == Complex::new(0.0, 0.0) {
             Complex::new(f64::INFINITY, 0.0)
         } else {
             det.inv()
@@ -35,10 +34,17 @@ impl DynamicalZeta {
 
     /// Compute det(I − zT).
     pub fn determinant(&self, z: Complex<f64>) -> Complex<f64> {
-        let n = self.operator.nrows();
-        let i_minus_zt: DMatrix<Complex<f64>> = DMatrix::identity(n, n)
-            - self.operator.map(|x| z * Complex::new(x, 0.0));
-        complex_determinant(&i_minus_zt)
+        match self.i_minus(z) {
+            Some(m) => m.determinant(),
+            None => Complex::new(f64::NAN, f64::NAN),
+        }
+    }
+
+    fn i_minus(&self, z: Complex<f64>) -> Option<DMatrix<Complex<f64>>> {
+        linalg::square_finite(&self.operator).then(|| {
+            let n = self.operator.nrows();
+            DMatrix::identity(n, n) - self.operator.map(|x| z * Complex::new(x, 0.0))
+        })
     }
 
     /// Compute log ζ(z).
@@ -46,118 +52,50 @@ impl DynamicalZeta {
         self.evaluate(z).ln()
     }
 
-    /// Find poles of ζ (zeros of det(I − zT)).
-    /// These are reciprocals of eigenvalues of T.
+    /// Poles of ζ: the reciprocals of the eigenvalues of T, complex ones
+    /// included. Eigenvalues under 1e-10 of the matrix size count as zero; a
+    /// defective zero eigenvalue can still show up as large spurious poles.
     pub fn poles(&self) -> Vec<Complex<f64>> {
-        let n = self.operator.nrows();
-        let mut poles = Vec::new();
+        let all = linalg::eigenvalues(&linalg::complex(&self.operator)).unwrap_or_default();
+        let cut = 1e-10 * self.operator.norm();
+        all.into_iter()
+            .filter(|z| z.norm() > cut)
+            .map(|z| z.inv())
+            .collect()
+    }
 
-        // Power iteration + deflation for eigenvalues
-        let mut mat = self.operator.clone();
-        for _ in 0..n {
-            let mut v = DVector::from_element(n, 1.0 / (n as f64).sqrt());
-            for _ in 0..300 {
-                let v_new = &mat * &v;
-                let norm = v_new.norm();
-                if norm < 1e-20 {
-                    break;
-                }
-                v = v_new / norm;
-            }
-            let lambda: f64 = v.dot(&(&mat * &v));
-            if lambda.abs() > 1e-15 {
-                poles.push(Complex::new(1.0 / lambda, 0.0));
-            }
-            // Deflate
-            for i in 0..n {
-                for j in 0..n {
-                    mat[(i, j)] -= lambda * v[i] * v[j];
-                }
-            }
+    /// d/dz log ζ(z) = tr((I − zT)⁻¹ T). `None` at a pole or for unusable input.
+    pub fn derivative_log_zeta(&self, z: Complex<f64>) -> Option<Complex<f64>> {
+        let inverse = self.i_minus(z)?.try_inverse()?;
+        Some((inverse * linalg::complex(&self.operator)).trace())
+    }
+
+    /// Taylor coefficients of log ζ at 0: c_n = Tr(T^n)/n for n up to `order`.
+    /// `None` for a non-square operator or an order over 100 000.
+    pub fn taylor_coefficients(&self, order: usize) -> Option<Vec<f64>> {
+        if order > 100_000 || !linalg::square_finite(&self.operator) {
+            return None;
         }
-        poles
-    }
-
-    /// Compute d/dz log ζ(z) (derivative).
-    pub fn derivative_log_zeta(&self, z: Complex<f64>, h: f64) -> Complex<f64> {
-        let z_plus = z + Complex::new(h, 0.0);
-        let z_minus = z - Complex::new(h, 0.0);
-        (self.log_zeta(z_plus) - self.log_zeta(z_minus)) / Complex::new(2.0 * h, 0.0)
-    }
-
-    /// Taylor expansion of log ζ(z) around z=0.
-    /// log ζ(z) = Σ_{n≥1} c_n z^n where c_n = Tr(T^n)/n.
-    pub fn taylor_coefficients(&self, order: usize) -> Vec<f64> {
         let mut coeffs = Vec::new();
         let mut tn = self.operator.clone();
         for n in 1..=order {
-            let trace: f64 = tn.trace();
-            coeffs.push(trace / n as f64);
+            coeffs.push(tn.trace() / n as f64);
             tn = &self.operator * &tn;
         }
-        coeffs
+        Some(coeffs)
     }
 
-    /// Radius of convergence (reciprocal of spectral radius of T).
+    /// Reciprocal of the spectral radius of T, NaN if not known.
     pub fn radius_of_convergence(&self) -> f64 {
-        let spectral = crate::spectral::spectral_decomposition(&self.operator, self.operator.nrows());
-        if spectral.spectral_radius > 0.0 {
-            1.0 / spectral.spectral_radius
-        } else {
-            f64::INFINITY
-        }
+        1.0 / linalg::spectral_radius(&linalg::complex(&self.operator))
     }
-}
-
-/// Compute the determinant of a complex matrix using cofactor expansion (small matrices).
-fn complex_determinant(mat: &DMatrix<Complex<f64>>) -> Complex<f64> {
-    let n = mat.nrows();
-    if n == 0 {
-        return Complex::new(1.0, 0.0);
-    }
-    if n == 1 {
-        return mat[(0, 0)];
-    }
-    if n == 2 {
-        return mat[(0, 0)] * mat[(1, 1)] - mat[(0, 1)] * mat[(1, 0)];
-    }
-    // LU-style: try to use the real determinant on the real part if imaginary is small
-    // Otherwise cofactor expansion
-    let mut det = Complex::new(0.0, 0.0);
-    for j in 0..n {
-        let cofactor = mat[(0, j)] * complex_determinant(&minor(mat, 0, j));
-        let sign = if j % 2 == 0 { 1.0 } else { -1.0 };
-        det += cofactor * Complex::new(sign, 0.0);
-    }
-    det
-}
-
-/// Get the minor matrix excluding row i and column j.
-fn minor(mat: &DMatrix<Complex<f64>>, i: usize, j: usize) -> DMatrix<Complex<f64>> {
-    let n = mat.nrows();
-    let mut result = DMatrix::zeros(n - 1, n - 1);
-    let mut ri = 0;
-    for r in 0..n {
-        if r == i {
-            continue;
-        }
-        let mut ci = 0;
-        for c in 0..n {
-            if c == j {
-                continue;
-            }
-            result[(ri, ci)] = mat[(r, c)];
-            ci += 1;
-        }
-        ri += 1;
-    }
-    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use approx::assert_relative_eq;
+    use nalgebra::DVector;
 
     #[test]
     fn test_zeta_at_zero() {
@@ -180,7 +118,7 @@ mod tests {
     fn test_taylor_coefficients_identity() {
         let t = DMatrix::identity(2, 2);
         let zeta = DynamicalZeta::new(t);
-        let coeffs = zeta.taylor_coefficients(3);
+        let coeffs = zeta.taylor_coefficients(3).unwrap();
         // Tr(I^n) = 2 for all n, so c_n = 2/n
         assert_relative_eq!(coeffs[0], 2.0, epsilon = 1e-10);
         assert_relative_eq!(coeffs[1], 1.0, epsilon = 1e-10);
@@ -194,16 +132,6 @@ mod tests {
         let poles = zeta.poles();
         // Eigenvalues of I are 1, so poles should be at z=1
         assert!(poles.iter().any(|p| (p.re - 1.0).abs() < 0.1));
-    }
-
-    #[test]
-    fn test_complex_det_2x2() {
-        let m = DMatrix::from_row_slice(2, 2, &[
-            Complex::new(1.0, 0.0), Complex::new(2.0, 0.0),
-            Complex::new(3.0, 0.0), Complex::new(4.0, 0.0),
-        ]);
-        let det = complex_determinant(&m);
-        assert_relative_eq!(det.re, -2.0, epsilon = 1e-10);
     }
 
     #[test]

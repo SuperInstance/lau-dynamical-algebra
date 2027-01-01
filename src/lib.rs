@@ -16,18 +16,19 @@
 //! - [`ruelle`] — Ruelle operator
 //! - [`subshift`] — Subshift of finite type
 //! - [`entropy`] — Entropy of dynamical systems
-//! - [`lyapunov`] — Lyapunov spectrum via Oseledets theorem
+//! - [`lyapunov`] — Finite-time Lyapunov exponents
 
-pub mod transfer;
-pub mod koopman;
 pub mod cstar;
-pub mod spectral;
-pub mod zeta;
-pub mod thermo;
-pub mod ruelle;
-pub mod subshift;
 pub mod entropy;
+pub mod koopman;
+mod linalg;
 pub mod lyapunov;
+pub mod ruelle;
+pub mod spectral;
+pub mod subshift;
+pub mod thermo;
+pub mod transfer;
+pub mod zeta;
 
-pub use nalgebra::{DMatrix, DVector, ComplexField};
+pub use nalgebra::{ComplexField, DMatrix, DVector};
 pub use num_complex::Complex;
